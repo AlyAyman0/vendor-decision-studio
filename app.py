@@ -1,264 +1,327 @@
 from __future__ import annotations
 
 from typing import Any
-import io
-import hashlib
 
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-st.set_page_config(page_title="Vendor Decision Studio", page_icon="◈", layout="wide")
-BLUE, TEAL, INK = "#3457D5", "#078A83", "#17233B"
+st.set_page_config(page_title="Vendor Decision Studio", page_icon="V", layout="wide")
 
-SAMPLE = pd.DataFrame({
-    "Alternative": ["Nile Supplies", "Delta Industrial", "Cedar Partners", "Pioneer Trade"],
-    "Price (USD)": [9400, 10100, 8900, 9700],
-    "Quality (1-10)": [8.4, 9.2, 7.8, 8.7],
-    "Delivery (days)": [12, 9, 15, 10],
-    "Support (1-10)": [8.8, 7.9, 9.1, 8.3],
-    "Reliability (1-10)": [8.5, 9.0, 7.6, 8.8],
-})
-SAMPLE_CONFIG = pd.DataFrame({
-    "Criterion": ["Price (USD)", "Quality (1-10)", "Delivery (days)", "Support (1-10)", "Reliability (1-10)"],
-    "Weight (%)": [30.0, 25.0, 15.0, 10.0, 20.0],
-    "Direction": ["Cost", "Benefit", "Cost", "Benefit", "Benefit"],
-})
+# Restrained warm-paper, ink, and sage palette.
+INK = "#24302B"
+SAGE = "#557466"
+GOLD = "#A77B42"
+
+st.markdown(
+    """
+    <style>
+    .stApp { background: #F5F4EF; color: #24302B; }
+    [data-testid="stHeader"] { background: rgba(245,244,239,.94); }
+    .block-container { max-width: 1120px; padding-top: 2.2rem; padding-bottom: 3rem; }
+    .hero { background: #E8ECE5; border: 1px solid #D8DED6; border-radius: 16px;
+            padding: 1.35rem 1.55rem; margin-bottom: 1.25rem; }
+    .hero h1 { color: #24302B; margin: 0; font-size: 2rem; letter-spacing: -.025em; }
+    .hero p { color: #5E6A63; margin: .4rem 0 0; font-size: 1rem; }
+    .step-kicker { color: #557466; font-size: .78rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+    div.stButton > button[kind="primary"] { background: #557466; border-color: #557466; }
+    div.stButton > button { border-radius: 9px; }
+    [data-testid="stMetric"] { background: #FFFFFF; border: 1px solid #E4E3DC; border-radius: 12px; padding: 1rem; }
+    </style>
+    <div class="hero"><h1>Vendor Decision Studio</h1>
+    <p>A guided supplier comparison using the Weighted Decision Matrix and TOPSIS.</p></div>
+    """,
+    unsafe_allow_html=True,
+)
+
+STEPS = ["Decision", "Alternatives", "Criteria", "Scores", "Results"]
 
 
-def clean_matrix(frame: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
-    frame = frame.copy()
-    frame.columns = [str(c).strip() for c in frame.columns]
-    if "Alternative" not in frame.columns:
-        frame = frame.rename(columns={frame.columns[0]: "Alternative"})
-    frame["Alternative"] = frame["Alternative"].astype(str).str.strip()
-    criteria = [c for c in frame.columns if c != "Alternative"]
-    for criterion in criteria:
-        frame[criterion] = pd.to_numeric(frame[criterion], errors="coerce")
-    return frame, criteria
+def init_state() -> None:
+    if "step" not in st.session_state:
+        st.session_state.step = 1
+    if "company" not in st.session_state:
+        st.session_state.company = ""
+    if "problem" not in st.session_state:
+        st.session_state.problem = ""
+    if "alternatives" not in st.session_state:
+        st.session_state.alternatives = pd.DataFrame({"Alternative": ["", ""]})
+    if "criteria_config" not in st.session_state:
+        st.session_state.criteria_config = pd.DataFrame({
+            "Criterion": ["Criterion 1", "Criterion 2"],
+            "Weight (%)": [50.0, 50.0],
+            "Direction": ["Benefit", "Benefit"],
+        })
+    if "scores" not in st.session_state:
+        st.session_state.scores = pd.DataFrame(columns=["Alternative"])
 
 
 def calculate(matrix: pd.DataFrame, config: pd.DataFrame) -> dict[str, Any]:
-    names = matrix["Alternative"].tolist()
+    alternatives = matrix["Alternative"].tolist()
     criteria = config["Criterion"].tolist()
     x = matrix[criteria].astype(float).to_numpy()
     weights = config["Weight (%)"].astype(float).to_numpy()
-    weights /= weights.sum()
+    weights = weights / weights.sum()
     benefit = config["Direction"].eq("Benefit").to_numpy()
 
-    # Min-max normalize to 0..1 and reverse costs; weighted sum is the DM score.
+    # Weighted Decision Matrix: 0..1 min-max score, reversed for cost criteria.
     low, high = x.min(axis=0), x.max(axis=0)
     span = high - low
     normalized = np.divide(x - low, span, out=np.ones_like(x), where=span != 0)
     normalized[:, ~benefit] = 1 - normalized[:, ~benefit]
     contributions = normalized * weights
-    dm_score = contributions.sum(axis=1)
+    dm_scores = contributions.sum(axis=1)
 
-    # TOPSIS vector normalization, weighted matrix, ideal points, and distances.
+    # TOPSIS: vector normalization, weights, ideal profiles, and Euclidean distances.
     norms = np.linalg.norm(x, axis=0)
     r = np.divide(x, norms, out=np.zeros_like(x), where=norms != 0)
-    v = r * weights
-    ideal = np.where(benefit, v.max(axis=0), v.min(axis=0))
-    anti = np.where(benefit, v.min(axis=0), v.max(axis=0))
-    d_plus, d_minus = np.linalg.norm(v - ideal, axis=1), np.linalg.norm(v - anti, axis=1)
+    weighted = r * weights
+    ideal = np.where(benefit, weighted.max(axis=0), weighted.min(axis=0))
+    anti = np.where(benefit, weighted.min(axis=0), weighted.max(axis=0))
+    d_plus = np.linalg.norm(weighted - ideal, axis=1)
+    d_minus = np.linalg.norm(weighted - anti, axis=1)
     closeness = np.divide(d_minus, d_plus + d_minus, out=np.zeros_like(d_minus), where=(d_plus + d_minus) != 0)
-    result = pd.DataFrame({
-        "Alternative": names,
-        "Decision Matrix score": dm_score,
-        "Decision Matrix rank": pd.Series(dm_score).rank(ascending=False, method="min").astype(int),
+
+    results = pd.DataFrame({
+        "Alternative": alternatives,
+        "Decision Matrix score": dm_scores,
+        "Decision Matrix rank": pd.Series(dm_scores).rank(ascending=False, method="min").astype(int),
         "TOPSIS score": closeness,
         "TOPSIS rank": pd.Series(closeness).rank(ascending=False, method="min").astype(int),
         "Distance to ideal": d_plus,
         "Distance to anti-ideal": d_minus,
     })
-    result["Rank difference"] = (result["Decision Matrix rank"] - result["TOPSIS rank"]).abs()
-    return {"results": result.sort_values("TOPSIS rank"),
-            "normalized": pd.DataFrame(normalized, index=names, columns=criteria),
-            "dm_contrib": pd.DataFrame(contributions, index=names, columns=criteria),
-            "topsis_weighted": pd.DataFrame(v, index=names, columns=criteria),
-            "weights": weights, "ideal": ideal, "anti": anti,
-            "d_plus": d_plus, "d_minus": d_minus}
+    results["Rank difference"] = (results["Decision Matrix rank"] - results["TOPSIS rank"]).abs()
+    return {
+        "results": results.sort_values("TOPSIS rank"),
+        "contributions": pd.DataFrame(contributions, index=alternatives, columns=criteria),
+        "normalized": pd.DataFrame(normalized, index=alternatives, columns=criteria),
+        "weights": weights,
+    }
 
 
-st.markdown("""
-<style>
-.stApp {background:#F4F6FA;color:#17233B} [data-testid="stHeader"] {background:rgba(244,246,250,.88)}
-.hero {padding:1.3rem 1.6rem;border-radius:18px;color:white;background:linear-gradient(115deg,#17233B,#3457D5 65%,#078A83 130%);margin-bottom:1rem}
-.hero h1 {margin:0;font-size:2rem}.hero p {margin:.45rem 0 0;opacity:.88}.small-note {font-size:.88rem;color:#64728B}
-</style><div class="hero"><h1>Vendor Decision Studio</h1>
-<p>Compare suppliers with a weighted Decision Matrix and TOPSIS, using the same criteria and weights.</p></div>
-""", unsafe_allow_html=True)
+def clean_names(frame: pd.DataFrame, column: str) -> list[str]:
+    return frame[column].fillna("").astype(str).str.strip().tolist()
 
+
+def step_header(step: int) -> None:
+    st.progress(step / len(STEPS), text=f"Step {step} of {len(STEPS)}  ·  {STEPS[step - 1]}")
+    cols = st.columns(len(STEPS))
+    for index, (col, label) in enumerate(zip(cols, STEPS), start=1):
+        with col:
+            if index < step:
+                st.markdown(f"✓  **{label}**")
+            elif index == step:
+                st.markdown(f"**{index:02d}  {label}**")
+            else:
+                st.caption(f"{index:02d}  {label}")
+
+
+def go_back() -> None:
+    st.session_state.step = max(1, st.session_state.step - 1)
+
+
+def go_forward(target: int) -> None:
+    st.session_state.step = target
+
+
+init_state()
 with st.sidebar:
-    st.markdown("### Project setup")
-    company = st.text_input("Organization", "Northstar Manufacturing")
-    problem = st.text_input("Decision problem", "Select the best supplier")
-    st.markdown("---")
-    st.markdown("**Quick guide**")
-    st.caption("Edit the alternatives and values, then set each criterion's weight and whether higher or lower is better. Both methods recalculate automatically.")
-
-st.markdown("### 1 · Enter your alternatives and scores")
-upload = st.file_uploader("Upload a CSV decision matrix (first column = Alternative)", type=["csv"])
-if "matrix" not in st.session_state:
-    st.session_state.matrix = SAMPLE.copy()
-if "config" not in st.session_state:
-    st.session_state.config = SAMPLE_CONFIG.copy()
-if "schema_version" not in st.session_state:
-    st.session_state.schema_version = 0
-left, right = st.columns([3, 1])
-with right:
-    if st.button("↺ Load sample data", use_container_width=True):
-        st.session_state.matrix, st.session_state.config = SAMPLE.copy(), SAMPLE_CONFIG.copy()
-        st.session_state.schema_version += 1
-        st.session_state.pop("loaded_signature", None)
+    st.markdown("### Your decision")
+    if st.session_state.company:
+        st.write(st.session_state.company)
+    if st.session_state.problem:
+        st.caption(st.session_state.problem)
+    st.divider()
+    st.caption("Enter your data one step at a time. The comparison appears after the score matrix is complete.")
+    if st.button("Start a new decision", use_container_width=True):
+        for key in ["step", "company", "problem", "alternatives", "criteria_config", "scores"]:
+            st.session_state.pop(key, None)
         st.rerun()
-    st.download_button("↓ Download sample CSV", SAMPLE.to_csv(index=False).encode("utf-8"), "sample_vendors.csv", "text/csv", use_container_width=True)
-with left:
-    if upload is not None:
-        try:
-            raw = upload.getvalue()
-            signature = hashlib.sha256(raw).hexdigest()
-            if signature != st.session_state.get("loaded_signature"):
-                loaded, loaded_criteria = clean_matrix(pd.read_csv(io.BytesIO(raw)))
-                st.session_state.matrix = loaded
-                st.session_state.config = pd.DataFrame({"Criterion": loaded_criteria,
-                    "Weight (%)": [100 / max(len(loaded_criteria), 1)] * len(loaded_criteria),
-                    "Direction": ["Benefit"] * len(loaded_criteria)})
-                st.session_state.loaded_signature = signature
-                st.session_state.schema_version += 1
-                st.success("CSV loaded. Review whether each criterion should be treated as a cost or benefit.")
-        except Exception as exc:
-            st.error(f"Could not read this CSV: {exc}")
-    current_matrix, current_criteria = clean_matrix(st.session_state.matrix)
-    st.markdown("#### Manage criteria")
-    manage_left, manage_right = st.columns([2, 2])
-    with manage_left:
-        with st.form("add_criterion_form", clear_on_submit=True):
-            new_criterion = st.text_input("New criterion name")
-            new_direction = st.selectbox("Direction", ["Benefit", "Cost"], key="new_criterion_direction")
-            if st.form_submit_button("＋ Add criterion"):
-                name = new_criterion.strip()
-                if not name or name == "Alternative" or name in current_criteria:
-                    st.error("Enter a unique criterion name (not 'Alternative').")
-                else:
-                    current_matrix[name] = 0.0
-                    st.session_state.matrix = current_matrix
-                    st.session_state.config = pd.concat([st.session_state.config, pd.DataFrame({"Criterion": [name], "Weight (%)": [0.0], "Direction": [new_direction]})], ignore_index=True)
-                    st.session_state.schema_version += 1
-                    st.rerun()
-    with manage_right:
-        if current_criteria:
-            old_name = st.selectbox("Rename criterion", current_criteria, key="rename_criterion_select")
-            new_name = st.text_input("New name", value=old_name, key="rename_criterion_input")
-            if st.button("Rename criterion"):
-                new_name = new_name.strip()
-                if not new_name or new_name == "Alternative" or (new_name != old_name and new_name in current_criteria):
-                    st.error("Enter a unique criterion name (not 'Alternative').")
-                elif new_name != old_name:
-                    current_matrix = current_matrix.rename(columns={old_name: new_name})
-                    st.session_state.matrix = current_matrix
-                    st.session_state.config.loc[st.session_state.config["Criterion"] == old_name, "Criterion"] = new_name
-                    st.session_state.schema_version += 1
-                    st.rerun()
-        if current_criteria:
-            remove_name = st.selectbox("Remove criterion", current_criteria, key="remove_criterion_select")
-            if st.button("Remove selected criterion"):
-                st.session_state.matrix = current_matrix.drop(columns=[remove_name])
-                st.session_state.config = st.session_state.config[st.session_state.config["Criterion"] != remove_name].reset_index(drop=True)
-                st.session_state.schema_version += 1
-                st.rerun()
-    st.session_state.matrix = st.data_editor(st.session_state.matrix, num_rows="dynamic", use_container_width=True,
-        hide_index=True, key=f"matrix_editor_{st.session_state.schema_version}",
-        column_config={"Alternative": st.column_config.TextColumn("Alternative / supplier", required=True)})
 
-st.markdown("### 2 · Set criterion importance and direction")
-st.caption("Weights are normalized automatically. They do not need to add up to exactly 100.")
-st.session_state.config = st.data_editor(st.session_state.config, num_rows="dynamic", use_container_width=True,
-    hide_index=True, key=f"config_editor_{st.session_state.schema_version}", column_config={
-        "Criterion": st.column_config.TextColumn("Criterion", required=True, disabled=True),
-        "Weight (%)": st.column_config.NumberColumn("Weight (%)", min_value=0.0, max_value=100.0, step=1.0, format="%.1f"),
-        "Direction": st.column_config.SelectboxColumn("Direction", options=["Benefit", "Cost"], required=True)})
+step_header(st.session_state.step)
+st.divider()
 
-matrix, criteria = clean_matrix(st.session_state.matrix)
-config = st.session_state.config.copy()
-config["Criterion"] = config["Criterion"].astype(str).str.strip()
-config["Weight (%)"] = pd.to_numeric(config["Weight (%)"], errors="coerce")
-config = config.dropna(subset=["Weight (%)"])
-config = config[config["Criterion"].isin(criteria)]
-matrix = matrix.dropna(subset=["Alternative"])
-matrix = matrix[matrix["Alternative"].ne("")]
-issues = []
-if len(matrix) < 2: issues.append("Add at least two alternatives.")
-if len(criteria) < 2: issues.append("Add at least two criteria.")
-if matrix["Alternative"].duplicated().any(): issues.append("Alternative names must be unique.")
-if matrix[criteria].isna().any().any(): issues.append("Fill in every numeric score. Scores must be numbers.")
-if (matrix[criteria] < 0).any().any(): issues.append("Use zero or positive scores; the methods require non-negative values.")
-if config.empty or config["Weight (%)"].sum() <= 0: issues.append("Assign a positive weight to at least one criterion.")
-if config["Criterion"].duplicated().any(): issues.append("Each criterion must appear only once in the settings.")
-if issues:
-    st.warning("Please fix these inputs before calculating:\n\n" + "\n".join(f"- {issue}" for issue in issues))
-    st.stop()
-config = config.set_index("Criterion").reindex(criteria).reset_index()
-config["Weight (%)"] = config["Weight (%)"].fillna(0)
-if config["Weight (%)"].sum() <= 0:
-    st.error("The total criterion weight must be greater than zero.")
-    st.stop()
+# STEP 1 ---------------------------------------------------------------------
+if st.session_state.step == 1:
+    st.markdown("<div class='step-kicker'>Step 1</div>", unsafe_allow_html=True)
+    st.header("What decision are you making?")
+    st.write("Add a little context. These details label the results page.")
+    with st.form("decision_form"):
+        company = st.text_input("Organization or project", value=st.session_state.company, placeholder="e.g. Northstar Manufacturing")
+        problem = st.text_input("Decision question", value=st.session_state.problem, placeholder="e.g. Choose a supplier for the new production line")
+        submitted = st.form_submit_button("Continue to alternatives", type="primary", use_container_width=True)
+    if submitted:
+        st.session_state.company = company.strip()
+        st.session_state.problem = problem.strip()
+        go_forward(2)
+        st.rerun()
 
-out = calculate(matrix, config)
-result = out["results"]
-winner_dm = result.loc[result["Decision Matrix rank"].idxmin(), "Alternative"]
-winner_topsis = result.loc[result["TOPSIS rank"].idxmin(), "Alternative"]
-st.markdown("### 3 · Compare the recommendations")
-st.caption(f"**{company}** · {problem} · {len(matrix)} alternatives · {len(criteria)} criteria")
-cards = st.columns(3)
-dm_value = result.loc[result["Alternative"].eq(winner_dm), "Decision Matrix score"].iloc[0]
-top_value = result.loc[result["Alternative"].eq(winner_topsis), "TOPSIS score"].iloc[0]
-cards[0].metric("Decision Matrix winner", winner_dm, f"Score {dm_value:.3f} / 1")
-cards[1].metric("TOPSIS winner", winner_topsis, f"Closeness {top_value:.3f}")
-cards[2].metric("Agreement", "Same top choice" if winner_dm == winner_topsis else "Different top choices",
-                "Both methods agree" if winner_dm == winner_topsis else "Review the trade-offs")
-if winner_dm == winner_topsis:
-    st.success(f"Both methods recommend **{winner_dm}**. The ranking is consistent across the two scoring approaches.")
+# STEP 2 ---------------------------------------------------------------------
+elif st.session_state.step == 2:
+    st.markdown("<div class='step-kicker'>Step 2</div>", unsafe_allow_html=True)
+    st.header("Name the alternatives")
+    st.write("Enter every supplier you want to compare. Add or remove rows in the table.")
+    alternatives = st.data_editor(
+        st.session_state.alternatives,
+        num_rows="dynamic",
+        hide_index=True,
+        use_container_width=True,
+        key="alternatives_editor",
+        column_config={"Alternative": st.column_config.TextColumn("Supplier / alternative name", required=True)},
+    )
+    st.session_state.alternatives = alternatives
+    names = clean_names(alternatives, "Alternative")
+    ready = len([n for n in names if n]) >= 2 and len([n for n in names if n]) == len(set(n for n in names if n))
+    if len([n for n in names if n]) >= 2 and len([n for n in names if n]) != len(set(n for n in names if n)):
+        st.error("Each supplier name must be unique.")
+    elif len([n for n in names if n]) < 2:
+        st.info("Add at least two supplier names to continue.")
+    back, _, nxt = st.columns([1, 4, 1])
+    with back:
+        st.button("← Back", on_click=go_back, use_container_width=True)
+    with nxt:
+        if st.button("Continue →", type="primary", use_container_width=True, disabled=not ready):
+            go_forward(3)
+            st.rerun()
+
+# STEP 3 ---------------------------------------------------------------------
+elif st.session_state.step == 3:
+    st.markdown("<div class='step-kicker'>Step 3</div>", unsafe_allow_html=True)
+    st.header("Choose your criteria")
+    st.write("Name what matters, give each criterion a weight, and mark it as a benefit or a cost.")
+    config = st.data_editor(
+        st.session_state.criteria_config,
+        num_rows="dynamic",
+        hide_index=True,
+        use_container_width=True,
+        key="criteria_editor",
+        column_config={
+            "Criterion": st.column_config.TextColumn("Criterion", required=True),
+            "Weight (%)": st.column_config.NumberColumn("Importance weight", min_value=0.0, step=1.0, format="%.1f"),
+            "Direction": st.column_config.SelectboxColumn("Better when", options=["Benefit", "Cost"], required=True),
+        },
+    )
+    st.session_state.criteria_config = config
+    weights = pd.to_numeric(config["Weight (%)"], errors="coerce").fillna(0)
+    criterion_names = clean_names(config, "Criterion")
+    valid_criteria = len(criterion_names) >= 2 and all(criterion_names) and len(criterion_names) == len(set(criterion_names)) and weights.sum() > 0
+    if len(criterion_names) < 2:
+        st.info("Add at least two criteria.")
+    elif any(not name for name in criterion_names):
+        st.error("Every criterion needs a name.")
+    elif len(criterion_names) != len(set(criterion_names)):
+        st.error("Criterion names must be unique.")
+    elif weights.sum() <= 0:
+        st.error("The total weight must be greater than zero.")
+    else:
+        st.caption(f"Current weights total {weights.sum():g}; the app will normalize them automatically.")
+    back, _, nxt = st.columns([1, 4, 1])
+    with back:
+        st.button("← Back", on_click=go_back, use_container_width=True)
+    with nxt:
+        if st.button("Continue →", type="primary", use_container_width=True, disabled=not valid_criteria):
+            go_forward(4)
+            st.rerun()
+
+# STEP 4 ---------------------------------------------------------------------
+elif st.session_state.step == 4:
+    st.markdown("<div class='step-kicker'>Step 4</div>", unsafe_allow_html=True)
+    st.header("Enter the scores")
+    st.write("Fill in how each supplier performs on every criterion. Use consistent units for each column.")
+    alternatives = [name for name in clean_names(st.session_state.alternatives, "Alternative") if name]
+    config = st.session_state.criteria_config.copy()
+    config["Criterion"] = config["Criterion"].astype(str).str.strip()
+    criteria = config["Criterion"].tolist()
+
+    old_scores = st.session_state.scores.copy()
+    if "Alternative" in old_scores.columns:
+        old_scores = old_scores.drop_duplicates("Alternative").set_index("Alternative")
+    else:
+        old_scores = pd.DataFrame(index=[])
+    score_values = old_scores.reindex(index=alternatives, columns=criteria).fillna(0.0).reset_index(names="Alternative")
+    schema_key = str(abs(hash((tuple(alternatives), tuple(criteria)))))
+    edited_scores = st.data_editor(
+        score_values,
+        num_rows="fixed",
+        hide_index=True,
+        use_container_width=True,
+        key=f"scores_editor_{schema_key}",
+        column_config={
+            "Alternative": st.column_config.TextColumn("Supplier", disabled=True),
+            **{criterion: st.column_config.NumberColumn(criterion, min_value=0.0, step=0.1, format="%.2f", required=True) for criterion in criteria},
+        },
+    )
+    st.session_state.scores = edited_scores.copy()
+    numeric = edited_scores[criteria].apply(pd.to_numeric, errors="coerce")
+    ready_scores = not numeric.isna().any().any() and (numeric >= 0).all().all()
+    if not ready_scores:
+        st.error("Enter a zero or positive number in every score cell.")
+    back, _, nxt = st.columns([1, 4, 1])
+    with back:
+        st.button("← Back", on_click=go_back, use_container_width=True)
+    with nxt:
+        if st.button("Calculate results →", type="primary", use_container_width=True, disabled=not ready_scores):
+            go_forward(5)
+            st.rerun()
+
+# STEP 5 ---------------------------------------------------------------------
 else:
-    st.info(f"The methods differ: Decision Matrix ranks **{winner_dm}** first, while TOPSIS ranks **{winner_topsis}** first. The weighted sum rewards normalized criterion scores directly; TOPSIS also considers distance from the best and worst possible profiles.")
+    st.markdown("<div class='step-kicker'>Step 5</div>", unsafe_allow_html=True)
+    st.header("Results and recommendation")
+    st.caption(f"{st.session_state.company}  ·  {st.session_state.problem}")
+    config = st.session_state.criteria_config.copy()
+    config["Criterion"] = config["Criterion"].astype(str).str.strip()
+    config["Weight (%)"] = pd.to_numeric(config["Weight (%)"], errors="coerce").fillna(0)
+    score_frame = st.session_state.scores.copy()
+    matrix = score_frame[["Alternative", *config["Criterion"].tolist()]].copy()
+    result_data = calculate(matrix, config)
+    results = result_data["results"]
+    dm_winner = results.loc[results["Decision Matrix rank"].idxmin(), "Alternative"]
+    topsis_winner = results.loc[results["TOPSIS rank"].idxmin(), "Alternative"]
+    agreement = dm_winner == topsis_winner
+    dm_score = results.loc[results["Alternative"].eq(dm_winner), "Decision Matrix score"].iloc[0]
+    top_score = results.loc[results["Alternative"].eq(topsis_winner), "TOPSIS score"].iloc[0]
 
-tab_dashboard, tab_detail, tab_method = st.tabs(["📊 Dashboard", "🔎 Calculation details", "📘 How it works"])
-with tab_dashboard:
-    chart_data = result.melt(id_vars="Alternative", value_vars=["Decision Matrix score", "TOPSIS score"], var_name="Method", value_name="Score")
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Decision Matrix recommendation", dm_winner, f"Score {dm_score:.3f} / 1")
+    m2.metric("TOPSIS recommendation", topsis_winner, f"Closeness {top_score:.3f}")
+    m3.metric("Method agreement", "Same supplier" if agreement else "Different suppliers")
+    if agreement:
+        st.success(f"Both methods rank **{dm_winner}** first.")
+    else:
+        st.info(f"The methods differ: the Decision Matrix ranks **{dm_winner}** first and TOPSIS ranks **{topsis_winner}** first. Review their criterion contributions and distances before deciding.")
+
+    chart_data = results.melt(id_vars="Alternative", value_vars=["Decision Matrix score", "TOPSIS score"], var_name="Method", value_name="Score")
     fig = px.bar(chart_data, x="Alternative", y="Score", color="Method", barmode="group", range_y=[0, 1.08],
-        color_discrete_map={"Decision Matrix score": BLUE, "TOPSIS score": TEAL}, text_auto=".3f")
-    fig.update_layout(plot_bgcolor="white", paper_bgcolor="rgba(0,0,0,0)", font_color=INK, legend_title_text="",
-        margin=dict(t=25, b=20), yaxis_title="Score (higher is better)")
+        text_auto=".3f", color_discrete_map={"Decision Matrix score": SAGE, "TOPSIS score": GOLD})
+    fig.update_layout(plot_bgcolor="#FFFFFF", paper_bgcolor="rgba(0,0,0,0)", font_color=INK,
+        legend_title_text="", margin=dict(t=20, b=16), yaxis_title="Score (higher is better)")
     st.plotly_chart(fig, use_container_width=True)
-    st.markdown("#### Ranking comparison")
-    st.dataframe(result[["Alternative", "Decision Matrix rank", "TOPSIS rank", "Rank difference"]].sort_values("TOPSIS rank"), hide_index=True, use_container_width=True)
-    st.markdown("#### Original decision matrix")
-    st.dataframe(matrix, hide_index=True, use_container_width=True)
-with tab_detail:
-    st.markdown("#### Weighted Decision Matrix contributions")
-    dm_table = out["dm_contrib"].copy()
-    dm_table.insert(0, "Alternative", dm_table.index)
-    dm_table["Total score"] = out["dm_contrib"].sum(axis=1).values
-    st.dataframe(dm_table.reset_index(drop=True).style.format(precision=3), hide_index=True, use_container_width=True)
-    st.caption("Each criterion is min-max scaled to 0–1. For a cost criterion, the scale is reversed. The scaled value is multiplied by the normalized weight, and contributions are summed.")
-    st.markdown("#### TOPSIS distances")
-    st.dataframe(result[["Alternative", "Distance to ideal", "Distance to anti-ideal", "TOPSIS score", "TOPSIS rank"]].style.format({"Distance to ideal": "{:.4f}", "Distance to anti-ideal": "{:.4f}", "TOPSIS score": "{:.4f}"}), hide_index=True, use_container_width=True)
-    st.caption("TOPSIS vector-normalizes each criterion, applies normalized weights, and measures Euclidean distance to ideal and anti-ideal profiles. Closeness = distance to anti-ideal ÷ (distance to ideal + distance to anti-ideal).")
-    st.markdown("#### Active weights and directions")
-    weight_view = config.copy()
-    weight_view["Normalized weight"] = out["weights"]
-    st.dataframe(weight_view.style.format({"Weight (%)": "{:.1f}", "Normalized weight": "{:.3f}"}), hide_index=True, use_container_width=True)
-with tab_method:
-    st.markdown("#### Decision Matrix (weighted sum)")
-    st.write("This version first converts each criterion to a comparable 0–1 score using min-max normalization. Benefit criteria reward larger values; cost criteria reward smaller values. Each normalized score is multiplied by its weight, then added. The highest total wins.")
-    st.latex(r"S_i = \sum_{j=1}^{n} w_j\,r_{ij}, \qquad \sum_j w_j = 1")
-    st.markdown("#### TOPSIS")
-    st.write("TOPSIS (Technique for Order Preference by Similarity to Ideal Solution) uses vector normalization and weighted distances. The preferred alternative is close to the ideal profile and far from the anti-ideal profile.")
-    st.latex(r"C_i = \frac{D_i^-}{D_i^+ + D_i^-}")
-    st.markdown("#### Reading differences")
-    st.write("The Decision Matrix score is a weighted average of each supplier's position within the current set. TOPSIS compares each supplier with a combined best and worst profile across all criteria. Different winners can happen when one supplier is strong across many criteria while another has a more balanced distance profile. Check the contribution and distance tables, and confirm the weights and directions reflect your priorities.")
-    st.warning("These rankings support discussion; they do not replace checking data quality, supplier qualifications, or constraints such as mandatory certifications.")
 
-st.download_button("↓ Download ranking results", result.to_csv(index=False).encode("utf-8"), "vendor_ranking_results.csv", "text/csv")
-st.markdown("<div class='small-note'>Decision support prototype · results update from the values entered above</div>", unsafe_allow_html=True)
+    st.subheader("Ranking comparison")
+    st.dataframe(results[["Alternative", "Decision Matrix score", "Decision Matrix rank", "TOPSIS score", "TOPSIS rank", "Rank difference"]],
+        hide_index=True, use_container_width=True,
+        column_config={"Decision Matrix score": st.column_config.NumberColumn(format="%.4f"), "TOPSIS score": st.column_config.NumberColumn(format="%.4f")})
+    with st.expander("How the two methods calculated these results"):
+        st.markdown("**Weighted Decision Matrix**")
+        st.write("Each criterion is min-max scaled to 0–1; cost criteria are reversed. The scaled values are multiplied by normalized weights and added. The highest total ranks first.")
+        st.latex(r"S_i = \sum_{j=1}^{n} w_j r_{ij}, \qquad \sum_j w_j = 1")
+        contributions = result_data["contributions"].copy()
+        contributions.insert(0, "Alternative", contributions.index)
+        contributions["Total"] = result_data["contributions"].sum(axis=1).values
+        st.dataframe(contributions.reset_index(drop=True).style.format(precision=3), hide_index=True, use_container_width=True)
+        st.markdown("**TOPSIS**")
+        st.write("TOPSIS vector-normalizes the values, applies the weights, then measures each supplier's distance to the ideal and anti-ideal profiles. Higher relative closeness is better.")
+        st.latex(r"C_i = \frac{D_i^-}{D_i^+ + D_i^-}")
+        st.dataframe(results[["Alternative", "Distance to ideal", "Distance to anti-ideal", "TOPSIS score"]].style.format(precision=4), hide_index=True, use_container_width=True)
+    st.caption("Decision support only: check the entered data, supplier requirements, and business context before selecting a supplier.")
+    back, _, restart = st.columns([1, 4, 1])
+    with back:
+        st.button("← Edit scores", on_click=go_back, use_container_width=True)
+    with restart:
+        if st.button("New decision", type="primary", use_container_width=True):
+            for key in ["step", "company", "problem", "alternatives", "criteria_config", "scores"]:
+                st.session_state.pop(key, None)
+            st.rerun()

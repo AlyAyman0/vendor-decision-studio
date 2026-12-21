@@ -1,6 +1,6 @@
 # Vendor Decision Studio
 
-A Streamlit decision support system that compares suppliers using two methods on the same decision matrix:
+A guided Streamlit decision support system that compares suppliers using two methods on the same decision matrix. The user enters everything directly in the app in five steps: define the decision, name alternatives, define weighted criteria, enter scores, and review results.
 
 1. **Weighted Decision Matrix**: min-max scales every criterion to 0–1, reverses cost criteria, multiplies by normalized weights, and sums the contributions.
 2. **TOPSIS**: vector-normalizes the matrix, applies normalized weights, calculates distances to ideal and anti-ideal profiles, and ranks by relative closeness.
@@ -9,9 +9,9 @@ The starter scenario is a fictional supplier selection example. Replace every su
 
 ## Features
 
-- Editable alternatives and numeric criteria, with rows you can add or remove.
+- Step-by-step entry for the decision, alternatives, criteria, weights, and scores.
+- Editable alternatives and criteria, with rows you can add or remove.
 - Editable weights and Cost/Benefit direction for each criterion.
-- Upload your own CSV matrix or start from the included sample.
 - Automatic validation and recalculation as inputs change.
 - Side-by-side score chart, rankings, winner agreement indicator, calculation detail tables, and CSV export.
 - Explanation of the algorithms and how to interpret differences between them.
@@ -31,17 +31,9 @@ python -m pip install -r requirements.txt
 streamlit run app.py
 ```
 
-## CSV format
+## Sample data
 
-The first column must contain unique alternative names. Every other column is a numeric criterion. Example:
-
-```csv
-Alternative,Cost,Quality,Delivery days
-Supplier A,9400,8.4,12
-Supplier B,10100,9.2,9
-```
-
-After uploading, inspect the default equal weights and Benefit directions, then change them to fit your decision. Scores must be zero or greater. Use one consistent unit per criterion.
+`sample_vendors.csv` contains fictional supplier inputs for the project's sample scenario. Enter values manually in the app; it does not provide a CSV upload flow. Scores must be zero or greater, and each criterion should use one consistent unit.
 
 ## Publish from your own GitHub account
 
