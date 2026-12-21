@@ -35,16 +35,12 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-STEPS = ["Decision", "Alternatives", "Criteria", "Scores", "Results"]
+STEPS = ["Alternatives", "Criteria", "Scores", "Results"]
 
 
 def init_state() -> None:
     if "step" not in st.session_state:
         st.session_state.step = 1
-    if "company" not in st.session_state:
-        st.session_state.company = ""
-    if "problem" not in st.session_state:
-        st.session_state.problem = ""
     if "alternatives" not in st.session_state:
         st.session_state.alternatives = pd.DataFrame({"Alternative": ["", ""]})
     if "criteria_config" not in st.session_state:
@@ -128,39 +124,20 @@ def go_forward(target: int) -> None:
 
 init_state()
 with st.sidebar:
-    st.markdown("### Your decision")
-    if st.session_state.company:
-        st.write(st.session_state.company)
-    if st.session_state.problem:
-        st.caption(st.session_state.problem)
+    st.markdown("### Supplier evaluation")
     st.divider()
-    st.caption("Enter your data one step at a time. The comparison appears after the score matrix is complete.")
+    st.caption("Enter suppliers, criteria, weights, and scores. Compare both methods at the end.")
     if st.button("Start a new decision", use_container_width=True):
-        for key in ["step", "company", "problem", "alternatives", "criteria_config", "scores"]:
+        for key in ["step", "alternatives", "criteria_config", "scores"]:
             st.session_state.pop(key, None)
         st.rerun()
 
 step_header(st.session_state.step)
 st.divider()
 
-# STEP 1 ---------------------------------------------------------------------
+# STEP 1 · ALTERNATIVES -------------------------------------------------------
 if st.session_state.step == 1:
     st.markdown("<div class='step-kicker'>Step 1</div>", unsafe_allow_html=True)
-    st.header("What decision are you making?")
-    st.write("Add a little context. These details label the results page.")
-    with st.form("decision_form"):
-        company = st.text_input("Organization or project", value=st.session_state.company, placeholder="e.g. Northstar Manufacturing")
-        problem = st.text_input("Decision question", value=st.session_state.problem, placeholder="e.g. Choose a supplier for the new production line")
-        submitted = st.form_submit_button("Continue to alternatives", type="primary", use_container_width=True)
-    if submitted:
-        st.session_state.company = company.strip()
-        st.session_state.problem = problem.strip()
-        go_forward(2)
-        st.rerun()
-
-# STEP 2 ---------------------------------------------------------------------
-elif st.session_state.step == 2:
-    st.markdown("<div class='step-kicker'>Step 2</div>", unsafe_allow_html=True)
     st.header("Name the alternatives")
     st.write("Enter every supplier you want to compare. Add or remove rows in the table.")
     alternatives = st.data_editor(
@@ -183,11 +160,11 @@ elif st.session_state.step == 2:
         st.button("← Back", on_click=go_back, use_container_width=True)
     with nxt:
         if st.button("Continue →", type="primary", use_container_width=True, disabled=not ready):
-            go_forward(3)
+            go_forward(2)
             st.rerun()
 
-# STEP 3 ---------------------------------------------------------------------
-elif st.session_state.step == 3:
+# STEP 2 · CRITERIA -----------------------------------------------------------
+elif st.session_state.step == 2:
     st.markdown("<div class='step-kicker'>Step 3</div>", unsafe_allow_html=True)
     st.header("Choose your criteria")
     st.write("Name what matters, give each criterion a weight, and mark it as a benefit or a cost.")
@@ -222,11 +199,11 @@ elif st.session_state.step == 3:
         st.button("← Back", on_click=go_back, use_container_width=True)
     with nxt:
         if st.button("Continue →", type="primary", use_container_width=True, disabled=not valid_criteria):
-            go_forward(4)
+            go_forward(3)
             st.rerun()
 
-# STEP 4 ---------------------------------------------------------------------
-elif st.session_state.step == 4:
+# STEP 3 · SCORES -------------------------------------------------------------
+elif st.session_state.step == 3:
     st.markdown("<div class='step-kicker'>Step 4</div>", unsafe_allow_html=True)
     st.header("Enter the scores")
     st.write("Fill in how each supplier performs on every criterion. Use consistent units for each column.")
@@ -266,11 +243,11 @@ elif st.session_state.step == 4:
             go_forward(5)
             st.rerun()
 
-# STEP 5 ---------------------------------------------------------------------
+# STEP 4 · RESULTS ------------------------------------------------------------
 else:
     st.markdown("<div class='step-kicker'>Step 5</div>", unsafe_allow_html=True)
     st.header("Results and recommendation")
-    st.caption(f"{st.session_state.company}  ·  {st.session_state.problem}")
+    st.caption("Comparison based on the supplier scores, criterion directions, and weights you entered.")
     config = st.session_state.criteria_config.copy()
     config["Criterion"] = config["Criterion"].astype(str).str.strip()
     config["Weight (%)"] = pd.to_numeric(config["Weight (%)"], errors="coerce").fillna(0)
@@ -322,6 +299,6 @@ else:
         st.button("← Edit scores", on_click=go_back, use_container_width=True)
     with restart:
         if st.button("New decision", type="primary", use_container_width=True):
-            for key in ["step", "company", "problem", "alternatives", "criteria_config", "scores"]:
+            for key in ["step", "alternatives", "criteria_config", "scores"]:
                 st.session_state.pop(key, None)
             st.rerun()

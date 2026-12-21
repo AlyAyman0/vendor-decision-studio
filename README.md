@@ -1,6 +1,6 @@
 # Vendor Decision Studio
 
-A guided Streamlit decision support system that compares suppliers using two methods on the same decision matrix. The user enters everything directly in the app in five steps: define the decision, name alternatives, define weighted criteria, enter scores, and review results.
+A guided Streamlit decision support system that compares suppliers using two methods on the same decision matrix. The user enters everything directly in the app in four steps: name alternatives, define weighted criteria, enter scores, and review results.
 
 1. **Weighted Decision Matrix**: min-max scales every criterion to 0–1, reverses cost criteria, multiplies by normalized weights, and sums the contributions.
 2. **TOPSIS**: vector-normalizes the matrix, applies normalized weights, calculates distances to ideal and anti-ideal profiles, and ranks by relative closeness.
@@ -9,7 +9,7 @@ The starter scenario is a fictional supplier selection example. Replace every su
 
 ## Features
 
-- Step-by-step entry for the decision, alternatives, criteria, weights, and scores.
+- Four-step entry for alternatives, criteria, weights, and scores.
 - Editable alternatives and criteria, with rows you can add or remove.
 - Editable weights and Cost/Benefit direction for each criterion.
 - Automatic validation and recalculation as inputs change.
