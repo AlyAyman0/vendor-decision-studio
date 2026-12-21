@@ -42,7 +42,9 @@ def init_state() -> None:
     if "step" not in st.session_state:
         st.session_state.step = 1
     if "alternatives" not in st.session_state:
-        st.session_state.alternatives = pd.DataFrame({"Alternative": ["", ""]})
+        st.session_state.alternatives = ["", ""]
+    elif isinstance(st.session_state.alternatives, pd.DataFrame):
+        st.session_state.alternatives = st.session_state.alternatives.get("Alternative", pd.Series(dtype=str)).fillna("").astype(str).tolist()
     if "criteria_config" not in st.session_state:
         st.session_state.criteria_config = pd.DataFrame({
             "Criterion": ["Criterion 1", "Criterion 2"],
@@ -97,10 +99,6 @@ def calculate(matrix: pd.DataFrame, config: pd.DataFrame) -> dict[str, Any]:
     }
 
 
-def clean_names(frame: pd.DataFrame, column: str) -> list[str]:
-    return frame[column].fillna("").astype(str).str.strip().tolist()
-
-
 def step_header(step: int) -> None:
     st.progress(step / len(STEPS), text=f"Step {step} of {len(STEPS)}  ·  {STEPS[step - 1]}")
     cols = st.columns(len(STEPS))
@@ -138,22 +136,31 @@ st.divider()
 # STEP 1 · ALTERNATIVES -------------------------------------------------------
 if st.session_state.step == 1:
     st.markdown("<div class='step-kicker'>Step 1</div>", unsafe_allow_html=True)
-    st.header("Name the alternatives")
-    st.write("Enter every supplier you want to compare. Add or remove rows in the table.")
-    alternatives = st.data_editor(
-        st.session_state.alternatives,
-        num_rows="dynamic",
-        hide_index=True,
-        use_container_width=True,
-        key="alternatives_editor",
-        column_config={"Alternative": st.column_config.TextColumn("Supplier / alternative name", required=True)},
-    )
-    st.session_state.alternatives = alternatives
-    names = clean_names(alternatives, "Alternative")
-    ready = len([n for n in names if n]) >= 2 and len([n for n in names if n]) == len(set(n for n in names if n))
-    if len([n for n in names if n]) >= 2 and len([n for n in names if n]) != len(set(n for n in names if n)):
+    st.header("Enter supplier names")
+    st.write("Type each supplier into a field below. Add another field when you need it.")
+    names = []
+    for index, current_name in enumerate(st.session_state.alternatives):
+        names.append(st.text_input(
+            f"Supplier {index + 1}",
+            value=current_name,
+            placeholder=f"Enter supplier {index + 1} name",
+            key=f"supplier_name_{index}",
+        ))
+    st.session_state.alternatives = names
+    add_col, remove_col, _ = st.columns([1.4, 1.7, 2.9])
+    with add_col:
+        if st.button("＋ Add supplier", use_container_width=True):
+            st.session_state.alternatives = names + [""]
+            st.rerun()
+    with remove_col:
+        if st.button("− Remove last", disabled=len(names) <= 2, use_container_width=True):
+            st.session_state.alternatives = names[:-1]
+            st.rerun()
+    filled_names = [name.strip() for name in names if name.strip()]
+    ready = len(filled_names) >= 2 and len(filled_names) == len(set(filled_names))
+    if len(filled_names) >= 2 and len(filled_names) != len(set(filled_names)):
         st.error("Each supplier name must be unique.")
-    elif len([n for n in names if n]) < 2:
+    elif len(filled_names) < 2:
         st.info("Add at least two supplier names to continue.")
     back, _, nxt = st.columns([1, 4, 1])
     with back:
@@ -165,24 +172,33 @@ if st.session_state.step == 1:
 
 # STEP 2 · CRITERIA -----------------------------------------------------------
 elif st.session_state.step == 2:
-    st.markdown("<div class='step-kicker'>Step 3</div>", unsafe_allow_html=True)
+    st.markdown("<div class='step-kicker'>Step 2</div>", unsafe_allow_html=True)
     st.header("Choose your criteria")
-    st.write("Name what matters, give each criterion a weight, and mark it as a benefit or a cost.")
-    config = st.data_editor(
-        st.session_state.criteria_config,
-        num_rows="dynamic",
-        hide_index=True,
-        use_container_width=True,
-        key="criteria_editor",
-        column_config={
-            "Criterion": st.column_config.TextColumn("Criterion", required=True),
-            "Weight (%)": st.column_config.NumberColumn("Importance weight", min_value=0.0, step=1.0, format="%.1f"),
-            "Direction": st.column_config.SelectboxColumn("Better when", options=["Benefit", "Cost"], required=True),
-        },
-    )
-    st.session_state.criteria_config = config
+    st.write("Name each criterion, set its importance weight, and choose whether a higher or lower value is better.")
+    edited_rows = []
+    st.caption("Criterion name                         Weight (%)                 Better when")
+    for index, row in st.session_state.criteria_config.iterrows():
+        name_col, weight_col, direction_col = st.columns([2.2, 1, 1.25])
+        with name_col:
+            criterion_name = st.text_input("Criterion", value=str(row["Criterion"]), key=f"criterion_name_{index}", label_visibility="collapsed", placeholder=f"Criterion {index + 1}")
+        with weight_col:
+            criterion_weight = st.number_input("Weight (%)", min_value=0.0, max_value=1000000.0, value=float(row["Weight (%)"]), step=1.0, key=f"criterion_weight_{index}", label_visibility="collapsed")
+        with direction_col:
+            criterion_direction = st.selectbox("Direction", ["Benefit", "Cost"], index=0 if row["Direction"] == "Benefit" else 1, key=f"criterion_direction_{index}", label_visibility="collapsed")
+        edited_rows.append({"Criterion": criterion_name, "Weight (%)": criterion_weight, "Direction": criterion_direction})
+    st.session_state.criteria_config = pd.DataFrame(edited_rows)
+    add_col, remove_col, _ = st.columns([1.4, 1.7, 2.9])
+    with add_col:
+        if st.button("＋ Add criterion", use_container_width=True):
+            st.session_state.criteria_config = pd.concat([st.session_state.criteria_config, pd.DataFrame([{"Criterion": "", "Weight (%)": 0.0, "Direction": "Benefit"}])], ignore_index=True)
+            st.rerun()
+    with remove_col:
+        if st.button("− Remove last", disabled=len(edited_rows) <= 2, use_container_width=True):
+            st.session_state.criteria_config = st.session_state.criteria_config.iloc[:-1].reset_index(drop=True)
+            st.rerun()
+    config = st.session_state.criteria_config
     weights = pd.to_numeric(config["Weight (%)"], errors="coerce").fillna(0)
-    criterion_names = clean_names(config, "Criterion")
+    criterion_names = config["Criterion"].fillna("").astype(str).str.strip().tolist()
     valid_criteria = len(criterion_names) >= 2 and all(criterion_names) and len(criterion_names) == len(set(criterion_names)) and weights.sum() > 0
     if len(criterion_names) < 2:
         st.info("Add at least two criteria.")
@@ -204,10 +220,10 @@ elif st.session_state.step == 2:
 
 # STEP 3 · SCORES -------------------------------------------------------------
 elif st.session_state.step == 3:
-    st.markdown("<div class='step-kicker'>Step 4</div>", unsafe_allow_html=True)
+    st.markdown("<div class='step-kicker'>Step 3</div>", unsafe_allow_html=True)
     st.header("Enter the scores")
     st.write("Fill in how each supplier performs on every criterion. Use consistent units for each column.")
-    alternatives = [name for name in clean_names(st.session_state.alternatives, "Alternative") if name]
+    alternatives = [name.strip() for name in st.session_state.alternatives if name.strip()]
     config = st.session_state.criteria_config.copy()
     config["Criterion"] = config["Criterion"].astype(str).str.strip()
     criteria = config["Criterion"].tolist()
@@ -217,35 +233,38 @@ elif st.session_state.step == 3:
         old_scores = old_scores.drop_duplicates("Alternative").set_index("Alternative")
     else:
         old_scores = pd.DataFrame(index=[])
-    score_values = old_scores.reindex(index=alternatives, columns=criteria).fillna(0.0).reset_index(names="Alternative")
-    schema_key = str(abs(hash((tuple(alternatives), tuple(criteria)))))
-    edited_scores = st.data_editor(
-        score_values,
-        num_rows="fixed",
-        hide_index=True,
-        use_container_width=True,
-        key=f"scores_editor_{schema_key}",
-        column_config={
-            "Alternative": st.column_config.TextColumn("Supplier", disabled=True),
-            **{criterion: st.column_config.NumberColumn(criterion, min_value=0.0, step=0.1, format="%.2f", required=True) for criterion in criteria},
-        },
-    )
+    score_rows = []
+    for alt_index, alternative in enumerate(alternatives):
+        with st.container(border=True):
+            st.markdown(f"#### {alternative}")
+            criterion_columns = st.columns(min(3, len(criteria)))
+            row_values = {"Alternative": alternative}
+            for criterion_index, criterion in enumerate(criteria):
+                with criterion_columns[criterion_index % len(criterion_columns)]:
+                    previous = old_scores.at[alternative, criterion] if alternative in old_scores.index and criterion in old_scores.columns else 0.0
+                    row_values[criterion] = st.number_input(
+                        criterion,
+                        min_value=0.0,
+                        value=float(previous) if pd.notna(previous) else 0.0,
+                        step=0.1,
+                        format="%.2f",
+                        key=f"score_{alt_index}_{criterion_index}",
+                    )
+            score_rows.append(row_values)
+    edited_scores = pd.DataFrame(score_rows, columns=["Alternative", *criteria])
     st.session_state.scores = edited_scores.copy()
-    numeric = edited_scores[criteria].apply(pd.to_numeric, errors="coerce")
-    ready_scores = not numeric.isna().any().any() and (numeric >= 0).all().all()
-    if not ready_scores:
-        st.error("Enter a zero or positive number in every score cell.")
+    ready_scores = edited_scores[criteria].notna().all().all()
     back, _, nxt = st.columns([1, 4, 1])
     with back:
         st.button("← Back", on_click=go_back, use_container_width=True)
     with nxt:
         if st.button("Calculate results →", type="primary", use_container_width=True, disabled=not ready_scores):
-            go_forward(5)
+            go_forward(4)
             st.rerun()
 
 # STEP 4 · RESULTS ------------------------------------------------------------
 else:
-    st.markdown("<div class='step-kicker'>Step 5</div>", unsafe_allow_html=True)
+    st.markdown("<div class='step-kicker'>Step 4</div>", unsafe_allow_html=True)
     st.header("Results and recommendation")
     st.caption("Comparison based on the supplier scores, criterion directions, and weights you entered.")
     config = st.session_state.criteria_config.copy()
